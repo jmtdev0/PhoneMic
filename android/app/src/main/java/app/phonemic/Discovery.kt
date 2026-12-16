@@ -2,12 +2,9 @@ package app.phonemic
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.Callable
-import java.util.concurrent.ExecutorCompletionService
-import java.util.concurrent.Executors
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -18,40 +15,35 @@ import javax.net.ssl.SSLSocketFactory
  * key. A plain sweep needs no multicast (often dropped by routers) and nothing extra on the PC's firewall.
  */
 object Discovery {
-    private const val CONNECT_TIMEOUT_MS = 300
-    private const val HANDSHAKE_TIMEOUT_MS = 1500
-    private const val THREADS = 48
+    /** A quick pass, then a patient one for slow first contacts. */
+    private val CONNECT_TIMEOUTS_MS = listOf(1000, 2500)
+    private const val HANDSHAKE_TIMEOUT_MS = 3000
+    private const val THREADS = 64
 
-    /** "ip:port" of the PC, or null. Blocking; call from a background thread. */
-    fun find(context: Context, port: Int, pinHex: String, cancelled: () -> Boolean): String? {
+    /** "ip:port" of the PC, or null. Tries [lastHost] first. Blocking; call from a background thread. */
+    fun find(context: Context, lastHost: String, port: Int, pinHex: String, cancelled: () -> Boolean): String? {
+        val network = LocalNetwork.current(context) ?: return null
         val manager = context.getSystemService(ConnectivityManager::class.java)
-        val properties = manager.getLinkProperties(manager.activeNetwork ?: return null) ?: return null
+        val properties = manager.getLinkProperties(network) ?: return null
         val own = properties.linkAddresses.firstOrNull { it.address is Inet4Address } ?: return null
-        val candidates = Subnet.candidates((own.address as Inet4Address).address, own.prefixLength)
+        val candidates = Subnet.startingWith(
+            lastHost.substringBeforeLast(':'),
+            Subnet.candidates((own.address as Inet4Address).address, own.prefixLength),
+        )
         val factory = PinnedTls.sslContext(SpkiPinTrustManager(pinHex)).socketFactory
-
-        val pool = Executors.newFixedThreadPool(THREADS)
-        val completion = ExecutorCompletionService<String?>(pool)
-        try {
-            candidates.forEach { ip -> completion.submit(Callable { probe(ip, port, factory) }) }
-            repeat(candidates.size) {
-                if (cancelled()) return null
-                completion.take().get()?.let { return it }
-            }
-            return null
-        } finally {
-            pool.shutdownNow()
-        }
+        return Sweep.firstMatch(candidates, CONNECT_TIMEOUTS_MS, THREADS, cancelled) { ip, timeout ->
+            probe(network, ip, port, timeout, factory)
+        }?.let { "$it:$port" }
     }
 
-    private fun probe(ip: String, port: Int, factory: SSLSocketFactory): String? = try {
-        Socket().use { plain ->
-            plain.connect(InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS)
+    private fun probe(network: Network, ip: String, port: Int, timeoutMs: Int, factory: SSLSocketFactory): Boolean = try {
+        network.socketFactory.createSocket().use { plain ->
+            plain.connect(InetSocketAddress(ip, port), timeoutMs)
             plain.soTimeout = HANDSHAKE_TIMEOUT_MS
             (factory.createSocket(plain, ip, port, false) as SSLSocket).use { it.startHandshake() }
         }
-        "$ip:$port"
+        true
     } catch (_: Exception) {
-        null
+        false
     }
 }

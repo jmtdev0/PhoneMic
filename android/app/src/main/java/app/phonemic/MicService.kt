@@ -60,7 +60,6 @@ class MicService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var retryDelayMs = INITIAL_RETRY_MS
-    private var failures = 0
     private var currentHost = ""
     private var deviceId = ""
     private var pinHex = ""
@@ -86,11 +85,11 @@ class MicService : Service() {
         startInForeground()
         acquireLocks()
         client = PinnedTls.clientBuilder(SpkiPinTrustManager(pinHex) { MicState.fingerprint = it })
+            .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
             .pingInterval(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
         running = true
-        failures = 0
         instance = this
         MicState.running = true
         MicState.stats = ""
@@ -123,7 +122,10 @@ class MicService : Service() {
         ready = false
         MicState.status = "Connecting…"
         val request = Request.Builder().url("https://$currentHost/ws").build()
-        socket = client!!.newWebSocket(request, listener)
+        // Chosen again on every attempt: the Wi-Fi network may have changed since the last one.
+        val network = LocalNetwork.current(applicationContext)
+        val connector = if (network == null) client!! else client!!.newBuilder().socketFactory(network.socketFactory).build()
+        socket = connector.newWebSocket(request, listener)
     }
 
     private val listener = object : WebSocketListener() {
@@ -144,7 +146,6 @@ class MicService : Service() {
                 }
                 "ready" -> {
                     retryDelayMs = INITIAL_RETRY_MS
-                    failures = 0
                     ready = true
                     applyCapabilities(message.optJSONObject("capabilities"))
                     MicState.status = "Streaming to ${credentials.pcName}"
@@ -179,9 +180,9 @@ class MicService : Service() {
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             ready = false
-            failures++
-            // The first failure, and every third after it, may mean the PC changed address: look for it.
-            if (failures == 1 || failures % 3 == 0) lookForPc() else scheduleReconnect()
+            // Any failure may mean the PC changed address. The search tries the last known one first, so it is quick
+            // when the PC is still there.
+            lookForPc()
         }
     }
 
@@ -204,26 +205,26 @@ class MicService : Service() {
         MicState.status = "Looking for your PC…"
         val port = currentHost.substringAfterLast(':').toIntOrNull() ?: DEFAULT_PORT
         Thread({
-            val found = Discovery.find(applicationContext, port, pinHex) { !running }
+            val found = Discovery.find(applicationContext, currentHost, port, pinHex) { !running }
             main.post {
                 if (!running) return@post
-                if (found != null) {
-                    if (found != currentHost) {
+                when (found) {
+                    null -> scheduleReconnect("Could not find your PC on this Wi-Fi network. Retrying…")
+                    // It is where it was, so something else failed: wait before trying again.
+                    currentHost -> scheduleReconnect()
+                    else -> {
                         currentHost = found
                         credentials.host = found
+                        connect()
                     }
-                    connect()
-                } else {
-                    MicState.status = "Could not find your PC on this Wi-Fi network. Retrying…"
-                    scheduleReconnect()
                 }
             }
         }, "phonemic-discovery").start()
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(status: String = "Connection lost. Retrying…") {
         if (!running) return
-        MicState.status = "Connection lost. Retrying…"
+        MicState.status = status
         main.postDelayed({ connect() }, retryDelayMs)
         retryDelayMs = min(retryDelayMs * 2, MAX_RETRY_MS)
     }
@@ -337,6 +338,7 @@ class MicService : Service() {
         private const val CHUNK_SAMPLES = 960            // 20 ms
         private const val DEFAULT_PORT = 8443
         private const val MAX_QUEUED_BYTES = 128 * 1024L
+        private const val CONNECT_TIMEOUT_S = 4L
         private const val INITIAL_RETRY_MS = 1000L
         private const val MAX_RETRY_MS = 5000L
         private const val MAX_SESSION_MS = 6 * 60 * 60 * 1000L

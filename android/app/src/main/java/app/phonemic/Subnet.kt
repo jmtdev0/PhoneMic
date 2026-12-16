@@ -17,4 +17,8 @@ object Subnet {
             "${value shr 24 and 0xFF}.${value shr 16 and 0xFF}.${value shr 8 and 0xFF}.${value and 0xFF}"
         }
     }
+
+    /** [candidates] with [preferred] moved to the front; unchanged when it is not one of them. */
+    fun startingWith(preferred: String, candidates: List<String>): List<String> =
+        if (preferred in candidates) listOf(preferred) + (candidates - preferred) else candidates
 }

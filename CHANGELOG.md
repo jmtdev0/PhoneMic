@@ -1,5 +1,12 @@
 # Changelog
 
+### 16/12/2026
+* Version 0.3.1: the app finds the PC again on slow Wi-Fi networks. After an address change it waited only 0.3 s for
+  each address, so a slow first contact (for example through a repeater) made it miss the PC every time. It now makes
+  one pass of 1 s and another of 2.5 s, searches after every failed connection, tries the last known address first and
+  always uses the Wi-Fi network, even when Android prefers mobile data or a VPN.
+  Checked on an emulator with 800 ms of added delay: 0.3.0 did not connect in 2 minutes, 0.3.1 did in about 10 s.
+
 ### 29/10/2026
 * Replaced the README screenshots with new ones that use made-up data (PC `MY-PC` at 10.73.41.20) and show the
   Dictate and Send permissions and buttons. The tests no longer contain real-looking addresses, names or phone models.

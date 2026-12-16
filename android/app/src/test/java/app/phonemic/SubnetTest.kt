@@ -39,4 +39,19 @@ class SubnetTest {
         assertEquals("172.16.200.1", hosts.first())
         assertTrue("172.16.200.200" in hosts)
     }
+
+    @Test
+    fun theLastKnownAddressIsTriedFirstAndOnlyOnce() {
+        val hosts = Subnet.startingWith("10.73.41.20", Subnet.candidates(ip(10, 73, 41, 38), 24))
+        assertEquals("10.73.41.20", hosts.first())
+        assertEquals(253, hosts.size)
+        assertEquals(253, hosts.toSet().size)
+    }
+
+    @Test
+    fun aLastKnownAddressOutsideTheNetworkIsIgnored() {
+        val hosts = Subnet.candidates(ip(10, 73, 41, 38), 24)
+        assertEquals(hosts, Subnet.startingWith("10.73.41.38", hosts)) // the phone itself now has that address
+        assertEquals(hosts, Subnet.startingWith("10.99.0.5", hosts))
+    }
 }
